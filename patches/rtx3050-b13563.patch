@@ -1,0 +1,85 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index dc1a349..822f074 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1834,6 +1834,44 @@ static void ggml_compute_forward_mul_mat_id(
+         // initialize matrix_row_counts
+         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
+ 
++        // LLAMA_MOE_TAIL_SKIP=<rank> (approximate, off by default): in a small multi-token window
++        // (the verify pass of speculative decoding), an expert on this host/CPU backend that every
++        // token of the window routes at rank <rank> or lower (slot index >= <rank>, the ids are in
++        // router order) is skipped: its row is written as zeros and the other weights are not
++        // renormalized. Same semantics as Strata's STRATA_ROUTE_TAIL_SKIP. Prompt batches
++        // (more than 8 tokens) and single-token decode are never touched.
++        static int tail_rank = -1;
++        static int tail_verbose = 0;
++        if (tail_rank < 0) {
++            const char * env = getenv("LLAMA_MOE_TAIL_SKIP");
++            tail_rank = env ? atoi(env) : 0;
++            if (tail_rank < 0) {
++                tail_rank = 0;
++            }
++            const char * venv = getenv("LLAMA_MOE_TAIL_SKIP_VERBOSE");
++            tail_verbose = venv ? atoi(venv) : 0;
++            if (tail_rank > 0) {
++                fprintf(stderr, "ggml-cpu: LLAMA_MOE_TAIL_SKIP=%d: host-resident experts that every token of a verify window routes at rank >= %d are skipped (approximate)\n", tail_rank, tail_rank);
++            }
++        }
++        const int64_t n_tok_w = ids->ne[1];
++        const bool tail_skip = tail_rank > 0 && tail_rank < n_ids && n_tok_w > 1 && n_tok_w <= 8 && n_as <= 4096;
++        int32_t min_rank[4096];
++        if (tail_skip) {
++            for (int64_t e = 0; e < n_as; ++e) {
++                min_rank[e] = INT32_MAX;
++            }
++            for (int64_t iid1 = 0; iid1 < n_tok_w; ++iid1) {
++                for (int id = 0; id < n_ids; ++id) {
++                    const int32_t e = *(const int32_t *) ((const char *) ids->data + iid1*ids->nb[1] + id*ids->nb[0]);
++                    if (e >= 0 && e < n_as && id < min_rank[e]) {
++                        min_rank[e] = id;
++                    }
++                }
++            }
++        }
++        int64_t n_skipped = 0;
++
+         // group rows by src0 matrix
+         for (int64_t iid1 = 0; iid1 < ids->ne[1]; ++iid1) {
+             for (int id = 0; id < n_ids; ++id) {
+@@ -1841,8 +1879,11 @@ static void ggml_compute_forward_mul_mat_id(
+ 
+                 GGML_ASSERT(i02 == -1 || (i02 >= 0 && i02 < n_as));
+ 
+-                if (i02 == -1) {
++                if (i02 == -1 || (tail_skip && id >= tail_rank && min_rank[i02] >= tail_rank)) {
+                     memset((char *) dst->data + id*nb1 + iid1*nb2, 0, ne0*nb0);
++                    if (i02 != -1) {
++                        n_skipped++;
++                    }
+                     continue;
+                 }
+ 
+@@ -1850,6 +1891,9 @@ static void ggml_compute_forward_mul_mat_id(
+                 matrix_row_counts[i02] += 1;
+             }
+         }
++        if (tail_skip && tail_verbose && n_skipped > 0) {
++            fprintf(stderr, "ggml-cpu: tail skip: %" PRId64 " of %d (token, slot) pairs skipped\n", n_skipped, (int) (n_ids*n_tok_w));
++        }
+     }
+ 
+     // reset current_chunk
+diff --git a/ggml/src/ggml-cuda/internal-ops.cu b/ggml/src/ggml-cuda/internal-ops.cu
+index 62ac0ce..8564784 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -8,7 +8,7 @@
+ #include <thread>
+ 
+ #if defined(__x86_64__) || defined(_M_X64)
+-#include <immintrin.h>
++#include <xmmintrin.h>
+ #elif defined(_M_ARM64)
+ #include <intrin.h>
+ #endif

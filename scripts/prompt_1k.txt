@@ -1,0 +1,33 @@
+Write a Python module for loading and merging configuration files.
+
+The module must include the following functions:
+
+def load_config(path: str) -> dict:
+    """Read a JSON configuration file and return its contents as a dictionary. Raise a clear error if the file is missing or malformed."""
+
+def merge_defaults(config: dict, defaults: dict) -> dict:
+    """Recursively merge user configuration values with defaults, giving user values precedence."""
+
+def validate_config(config: dict, required: list[str]) -> list[str]:
+    """Return a list of missing required keys and validate that numeric values are within allowed ranges."""
+
+def save_config(path: str, config: dict) -> None:
+    """Write the configuration atomically by writing to a temporary file and replacing the original."""
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse command line arguments, load the config, merge defaults, validate it, and save the merged result."""
+
+Requirements and edge cases:
+- Handle missing files gracefully by starting from an empty dictionary when the user passes --allow-missing.
+- Reject unknown top-level keys when strict mode is enabled and collect warnings for deprecated keys.
+- Support environment variable overrides with the prefix APP_, where double underscores separate nested sections.
+- Preserve key ordering and formatting when the file has not changed.
+- Validate types strictly: integers must not be booleans, floats must be finite, strings must be non-empty after trimming.
+- Add unit tests for all functions using pytest and temporary directories.
+- Include type hints, docstrings, and detailed error messages for every public function.
+- Explain how to extend the module with new validation rules and new configuration sources.
+- Make sure the code is compatible with Python 3.11 and does not depend on third party libraries.
+- Return the complete module in a single code block, followed by a short usage example.
+
+Please also describe the algorithm complexity, memory usage, failure modes, and security considerations such as path traversal,
+symlink attacks, file permission checks, and safe handling of secrets that should never be written to logs.
